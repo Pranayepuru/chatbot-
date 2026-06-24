@@ -58,12 +58,4 @@ Follow these steps to set up and run the project locally:
 
 ---
 
-## 🖼️ Screenshots
 
-*(Screenshots will be placed here once the app is running)*
-
----
-
-## 📄 License
-
-Distributed under the MIT License. See `LICENSE` or check the repository details.
