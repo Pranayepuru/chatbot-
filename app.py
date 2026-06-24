@@ -1,5 +1,4 @@
 import streamlit as st
-import anthropic
 import faiss
 import numpy as np
 from sentence_transformers import SentenceTransformer
@@ -11,7 +10,7 @@ import datetime
 import re
 
 # 1. Page Configuration & Theme
-st.set_page_config(page_title="DocMind RAG", layout="wide", page_icon="🧠")
+st.set_page_config(page_title="DocMind Semantic Search", layout="wide", page_icon="🧠")
 
 # Inject Custom CSS for GitHub Dark style UI
 custom_css = """
@@ -406,64 +405,28 @@ def retrieve_chunks(query, embedder, index, chunks, top_k=3) -> list[dict]:
     return retrieved
 
 
-# 5. Answer Generation Function (Claude Integration)
-def generate_answer(query, context_chunks, chat_history) -> str:
-    """Asks Claude using the prompt template augmented with context and chat history."""
-    # Build context string
-    context_items = []
-    for idx, c in enumerate(context_chunks):
-        context_items.append(f"Document Source: {c['source']}\nContent: {c['text']}")
-    context_str = "\n\n---\n\n".join(context_items)
+# 5. Answer Formatting Function (Direct Document Snippets)
+def format_retrieved_answer(query, context_chunks) -> str:
+    """Formats the retrieved document chunks directly as the answer text."""
+    if not context_chunks:
+        return "⚠️ **No matching information found** in the indexed knowledge base."
     
-    system_prompt = "You are a helpful assistant. Answer based only on the provided context."
+    primary = context_chunks[0]
     
-    # Filter and format conversation memory (last 6 messages)
-    history_slice = chat_history[-6:]
-    api_messages = []
-    for msg in history_slice:
-        if msg["role"] in ["user", "assistant"]:
-            api_messages.append({
-                "role": msg["role"],
-                "content": msg["content"]
-            })
+    # Build clean output
+    response_lines = [
+        f"Based on your documents, the most relevant segment found in **{primary['source']}** is:",
+        f"```text\n{primary['text']}\n```"
+    ]
+    
+    # If other chunks are retrieved, list them as additional references
+    if len(context_chunks) > 1:
+        response_lines.append("\n**Other relevant matching segments:**")
+        for idx, chunk in enumerate(context_chunks[1:]):
+            preview = chunk['text'][:180] + "..." if len(chunk['text']) > 180 else chunk['text']
+            response_lines.append(f"- **{chunk['source']}**:\n  _{preview}_")
             
-    # Ensure alternating message roles starting with user
-    cleaned_messages = []
-    expected_role = "user"
-    for msg in api_messages:
-        if msg["role"] == expected_role:
-            cleaned_messages.append(msg)
-            expected_role = "assistant" if expected_role == "user" else "user"
-            
-    # If the first message in the cleaned history is an assistant response, discard it
-    if cleaned_messages and cleaned_messages[0]["role"] == "assistant":
-        cleaned_messages = cleaned_messages[1:]
-        
-    # Append the current prompt containing the retrieved context
-    current_prompt = (
-        f"Using the provided document context, answer the question. "
-        f"Answer based only on this context. If the answer cannot be determined "
-        f"from the context, explain that you do not have sufficient information.\n\n"
-        f"Context:\n{context_str}\n\n"
-        f"Question: {query}"
-    )
-    cleaned_messages.append({
-        "role": "user",
-        "content": current_prompt
-    })
-    
-    # Initialize Anthropic SDK and send message
-    api_key = os.environ.get("ANTHROPIC_API_KEY")
-    client = anthropic.Anthropic(api_key=api_key)
-    
-    response = client.messages.create(
-        model="claude-3-haiku-20240307",
-        max_tokens=1024,
-        system=system_prompt,
-        messages=cleaned_messages
-    )
-    
-    return response.content[0].text
+    return "\n".join(response_lines)
 
 
 # 6. Session State Initialization
@@ -487,7 +450,7 @@ st.sidebar.markdown(
     """
     <div style="text-align: center; margin-bottom: 1.5rem;">
         <span style="font-size: 3rem;">🧠</span>
-        <h2 style="margin: 0; color: #58A6FF; font-family: 'Inter', sans-serif;">DocMind RAG</h2>
+        <h2 style="margin: 0; color: #58A6FF; font-family: 'Inter', sans-serif;">DocMind Search</h2>
         <p style="margin: 0.2rem 0 0 0; color: #8B949E; font-size: 0.9rem;">Document Knowledge Retrieval</p>
     </div>
     <hr style="border-color: #30363D; margin-bottom: 1.5rem;">
@@ -574,8 +537,8 @@ else:
 st.markdown(
     """
     <div class="header-banner">
-        <h1 class="header-title">🧠 DocMind RAG</h1>
-        <p class="header-subtitle">Chat with your documents using semantic search and Claude AI</p>
+        <h1 class="header-title">🧠 DocMind Search</h1>
+        <p class="header-subtitle">Search and retrieve answers directly from your documents offline</p>
     </div>
     """,
     unsafe_allow_html=True
@@ -617,7 +580,7 @@ if query:
         })
         st.rerun()
 
-# Process new query and generate answer if the last message in history is from 'user'
+# Process new query and retrieve answer directly from local FAISS
 if st.session_state.chat_history and st.session_state.chat_history[-1]["role"] == "user":
     last_query = st.session_state.chat_history[-1]["content"]
     
@@ -632,26 +595,9 @@ if st.session_state.chat_history and st.session_state.chat_history[-1]["role"] =
         )
         st.session_state.retrieved_context = retrieved_chunks
         
-    # Generate assistant answer via Anthropic SDK
-    with st.spinner("Thinking..."):
-        api_key = os.environ.get("ANTHROPIC_API_KEY")
-        if not api_key:
-            answer = (
-                "⚠️ **Error**: Anthropic API Key is not configured. "
-                "Please set the `ANTHROPIC_API_KEY` environment variable in your terminal "
-                "before running the app."
-            )
-        else:
-            try:
-                # Exclude the user's latest query message from the history block when building message payload
-                # because we already append it with retrieval context inside generate_answer
-                answer = generate_answer(
-                    last_query,
-                    retrieved_chunks,
-                    st.session_state.chat_history[:-1]
-                )
-            except Exception as e:
-                answer = f"⚠️ **Error generating answer**: {str(e)}"
+    # Format local answer directly from FAISS results
+    with st.spinner("Retrieving answer..."):
+        answer = format_retrieved_answer(last_query, retrieved_chunks)
                 
     # Append assistant message to history
     current_time = datetime.datetime.now().strftime("%I:%M %p")
